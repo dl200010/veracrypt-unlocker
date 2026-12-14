@@ -1,0 +1,8 @@
+# <fs>|<mountpoint>|<type>|<uid>|<gid>|<dmask>|<fmask>
+veracrypt_volumes="
+    /dev/disk/by-partuuid/<PARTUUID-1>|/mnt/drive1|ntfs3|1000|1000|0077|0177
+    /dev/disk/by-partuuid/<PARTUUID-2>|/mnt/drive2|ntfs3|1000|1000|0077|0177
+"
+veracrypt_use_one_password="no"
+veracrypt_reboot_on_error="no"
+veracrypt_password_attempts="3"

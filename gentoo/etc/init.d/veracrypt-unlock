@@ -1,0 +1,237 @@
+#!/sbin/openrc-run
+
+depend() {
+    after localmount bootmisc
+}
+
+# Log to dmesg / kernel ring buffer the ebegin
+log_begin() {
+    ebegin "$*"
+    printf '<6>veracrypt-unlock: %s\n' "$*" >/dev/kmsg 2>/dev/null || :
+}
+
+# Log to dmesg / kernel ring buffer an informative message
+log_info() {
+    einfo "$*"
+    printf '<6>veracrypt-unlock: %s\n' "$*" >/dev/kmsg 2>/dev/null || :
+}
+
+# Log to dmesg / kernel ring buffer an error message
+log_error() {
+    eerror "$*"
+    printf '<3>veracrypt-unlock: %s\n' "$*" >/dev/kmsg 2>/dev/null || :
+}
+
+# Parse one entry into source, mount, filesystem, uid, gid, dmask, and fmask.
+parse_volume_entry() {
+    local entry rest
+
+    entry=$1
+
+    case "$entry" in
+        *'|'*'|'*'|'*'|'*'|'*'|'*)
+            volume_source=${entry%%|*}
+            rest=${entry#*|}
+            volume_mount=${rest%%|*}
+            rest=${rest#*|}
+            volume_filesystem=${rest%%|*}
+            rest=${rest#*|}
+            volume_uid=${rest%%|*}
+            rest=${rest#*|}
+            volume_gid=${rest%%|*}
+            rest=${rest#*|}
+            volume_dmask=${rest%%|*}
+            volume_fmask=${rest#*|}
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+
+    # Reject entries with more or fewer than seven fields.
+    case "$volume_fmask" in
+        *'|'*) return 1 ;;
+    esac
+
+    [ -n "$volume_source" ] &&
+        [ -n "$volume_mount" ] &&
+        [ -n "$volume_filesystem" ] &&
+        [ -n "$volume_uid" ] &&
+        [ -n "$volume_gid" ] &&
+        [ -n "$volume_dmask" ] &&
+        [ -n "$volume_fmask" ]
+}
+
+valid_number() {
+    case "$1" in
+        ''|*[!0-9]*) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+start() {
+    local entry passphrase passphrase_set failed
+    local attempt mounted using_cached_passphrase max_attempts
+
+    passphrase=
+    passphrase_set=0
+    failed=0
+    max_attempts=${veracrypt_password_attempts:-3}
+
+    if ! valid_number "$max_attempts" || [ "$max_attempts" -lt 1 ]; then
+        log_error "Invalid veracrypt_password_attempts; using 3"
+        max_attempts=3
+    fi
+
+    log_begin "Mounting VeraCrypt volumes"
+
+    for entry in ${veracrypt_volumes}; do
+        if ! parse_volume_entry "$entry"; then
+            log_error "Invalid veracrypt_volumes entry: $entry; skipping"
+            continue
+        fi
+
+        if ! valid_number "$volume_uid"; then
+            log_error "Invalid uid in veracrypt_volumes entry: $entry; skipping"
+            continue
+        fi
+
+        if ! valid_number "$volume_gid"; then
+            log_error "Invalid gid in veracrypt_volumes entry: $entry; skipping"
+            continue
+        fi
+
+        if ! valid_number "$volume_dmask"; then
+            log_error "Invalid dmask in veracrypt_volumes entry: $entry; skipping"
+            continue
+        fi
+
+        if ! valid_number "$volume_fmask"; then
+            log_error "Invalid fmask in veracrypt_volumes entry: $entry; skipping"
+            continue
+        fi
+
+        if mountpoint -q "$volume_mount"; then
+            log_error "$volume_mount is already mounted; skipping"
+            continue
+        fi
+
+        if [ ! -d "$volume_mount" ]; then
+            log_error "Mount point does not exist: $volume_mount; skipping"
+            continue
+        fi
+
+        if [ "${veracrypt_use_one_password:-no}" != "yes" ]; then
+            passphrase=
+            passphrase_set=0
+        fi
+
+        attempt=0
+        mounted=0
+
+        while [ "$attempt" -lt "$max_attempts" ]; do
+            using_cached_passphrase=0
+
+            if [ "$passphrase_set" -eq 1 ]; then
+                using_cached_passphrase=1
+                log_info "Mounting $volume_source at $volume_mount (attempt cached passphrase)"
+            else
+                if plymouth --ping >/dev/null 2>&1; then
+                    if ! passphrase=$(plymouth ask-for-password \
+                        --prompt="VeraCrypt passphrase ($volume_mount)"); then
+                        log_error "Plymouth password request failed"
+                        failed=1
+                        break
+                    fi
+                else
+                    if ! read -r -s -p "VeraCrypt passphrase ($volume_mount): " \
+                        passphrase </dev/tty; then
+                        log_error "Could not read passphrase"
+                        failed=1
+                        break
+                    fi
+                    printf '\n' >/dev/tty
+                fi
+
+                passphrase_set=1
+                attempt=$((attempt + 1))
+                log_info "Mounting $volume_source at $volume_mount (attempt $attempt of $max_attempts)"
+            fi
+
+            if printf '%s\n' "$passphrase" |
+                veracrypt -t --mount --non-interactive --stdin \
+                    --pim=0 --protect-hidden=no --keyfiles "" \
+                    --filesystem="$volume_filesystem" \
+                    --fs-options="noatime,uid=$volume_uid,gid=$volume_gid,dmask=$volume_dmask,fmask=$volume_fmask" \
+                    "$volume_source" "$volume_mount"; then
+                log_info "Mounted $volume_source at $volume_mount"
+                mounted=1
+                break
+            fi
+
+            if [ "$using_cached_passphrase" -eq 1 ]; then
+                log_error "Cached passphrase failed for $volume_source; prompting again"
+            else
+                log_error "Mount attempt $attempt of $max_attempts failed for $volume_source"
+            fi
+
+            passphrase=
+            passphrase_set=0
+        done
+
+        if [ "$failed" -ne 0 ]; then
+            break
+        fi
+
+        if [ "$mounted" -eq 0 ]; then
+            log_error "All $max_attempts mount attempts failed for $volume_source"
+            failed=1
+            break
+        fi
+    done
+
+    unset passphrase
+    eend "$failed"
+
+    if [ "$failed" -ne 0 ] &&
+        [ "${veracrypt_reboot_on_error:-no}" = "yes" ] &&
+        [ "${RC_RUNLEVEL:-}" = "boot" ]; then
+        log_error "Unlocking failed during boot; rebooting as configured"
+        reboot
+    fi
+
+    return "$failed"
+}
+
+stop() {
+    local entry failed
+
+    failed=0
+    log_begin "Closing VeraCrypt volumes"
+
+    for entry in ${veracrypt_volumes}; do
+        if ! parse_volume_entry "$entry"; then
+            log_error "Invalid veracrypt_volumes entry: $entry; skipping"
+            continue
+        fi
+
+        if mountpoint -q "$volume_mount"; then
+            if [ "${RC_RUNLEVEL:-}" = "shutdown" ]; then
+                if ! veracrypt -t --dismount --force "$volume_mount"; then
+                    log_error "Failed to dismount $volume_mount"
+                    failed=1
+                fi
+            else
+                if ! veracrypt -t --dismount "$volume_mount"; then
+                    log_error "Failed to dismount $volume_mount"
+                    failed=1
+                fi
+            fi
+        else
+            log_info "$volume_mount is not mounted; skipping"
+        fi
+    done
+
+    eend "$failed"
+    return "$failed"
+}
