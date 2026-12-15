@@ -21,6 +21,7 @@ Use the veracrypt CLI tool to mount configured volumes, prompting for passphrase
 * Edit /etc/conf.d/veracrypt-unlocker
 * Run: rc-update add veracrypt-unlocker boot
 * Reboot
+* Edit /etc/fstab to add all volumes using UUIDs
 
 # Author
 
