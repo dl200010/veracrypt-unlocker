@@ -22,14 +22,14 @@ log_error() {
     printf '<3>veracrypt-unlock: %s\n' "$*" >/dev/kmsg 2>/dev/null || :
 }
 
-# Parse one entry into source, mount, filesystem, uid, gid, dmask, and fmask.
+# Parse one entry into source, mount, filesystem, uid, gid, dmask, fmask, and opts.
 parse_volume_entry() {
     local entry rest
 
     entry=$1
 
     case "$entry" in
-        *'|'*'|'*'|'*'|'*'|'*'|'*)
+        *'|'*'|'*'|'*'|'*'|'*'|'*'|'*)
             volume_source=${entry%%|*}
             rest=${entry#*|}
             volume_mount=${rest%%|*}
@@ -41,15 +41,17 @@ parse_volume_entry() {
             volume_gid=${rest%%|*}
             rest=${rest#*|}
             volume_dmask=${rest%%|*}
-            volume_fmask=${rest#*|}
+            rest=${rest#*|}
+            volume_fmask=${rest%%|*}
+            volume_opts=${rest#*|}
             ;;
         *)
             return 1
             ;;
     esac
 
-    # Reject entries with more or fewer than seven fields.
-    case "$volume_fmask" in
+    # Reject entries with more than eight fields.
+    case "$volume_opts" in
         *'|'*) return 1 ;;
     esac
 
@@ -71,7 +73,7 @@ valid_number() {
 
 start() {
     local entry passphrase passphrase_set failed
-    local attempt mounted using_cached_passphrase max_attempts
+    local attempt mounted using_cached_passphrase max_attempts fs_options
 
     passphrase=
     passphrase_set=0
@@ -121,6 +123,11 @@ start() {
             continue
         fi
 
+        fs_options="uid=$volume_uid,gid=$volume_gid,dmask=$volume_dmask,fmask=$volume_fmask"
+        if [ -n "$volume_opts" ]; then
+            fs_options="$volume_opts,$fs_options"
+        fi
+
         if [ "${veracrypt_use_one_password:-no}" != "yes" ]; then
             passphrase=
             passphrase_set=0
@@ -162,7 +169,7 @@ start() {
                 veracrypt -t --mount --non-interactive --stdin \
                     --pim=0 --protect-hidden=no --keyfiles "" \
                     --filesystem="$volume_filesystem" \
-                    --fs-options="noatime,uid=$volume_uid,gid=$volume_gid,dmask=$volume_dmask,fmask=$volume_fmask" \
+                    --fs-options="$fs_options" \
                     "$volume_source" "$volume_mount"; then
                 log_info "Mounted $volume_source at $volume_mount"
                 mounted=1
