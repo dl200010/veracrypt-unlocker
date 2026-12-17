@@ -1,8 +1,14 @@
-# <fs>|<mountpoint>|<type>|<uid>|<gid>|<dmask>|<fmask>|<opts>
+# <fs>|<mountpoint>|<type>|<uid>|<gid>|<dmask>|<fmask>|<opts> -- This is the order of the fields below
+# veracrypt_volumes="" -- This is also allowed
 veracrypt_volumes="
     /dev/disk/by-partuuid/<PARTUUID-1>|/mnt/drive1|ntfs3|1000|1000|0077|0177|noatime,windows_names
     /dev/disk/by-partuuid/<PARTUUID-2>|/mnt/drive2|ntfs3|1000|1000|0077|0177|
 "
+# Mount points in fstab that rely on Veracrypt being open, use noauto on them in fstab
+# veracrypt_after_mounts="" -- This is also allowed
+veracrypt_after_mounts="
+    /home/user/folder/mount
+    /home/user/folder/mount2
+"
 veracrypt_use_one_password="no"
-veracrypt_reboot_on_error="no"
 veracrypt_password_attempts="3"

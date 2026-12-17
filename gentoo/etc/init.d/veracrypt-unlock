@@ -72,12 +72,12 @@ valid_number() {
 }
 
 start() {
-    local entry passphrase passphrase_set failed
+    local entry passphrase passphrase_set failedPassphrasePrompt
     local attempt mounted using_cached_passphrase max_attempts fs_options
 
     passphrase=
     passphrase_set=0
-    failed=0
+    failedPassphrasePrompt=0
     max_attempts=${veracrypt_password_attempts:-3}
 
     if ! valid_number "$max_attempts" || [ "$max_attempts" -lt 1 ]; then
@@ -87,7 +87,7 @@ start() {
 
     log_begin "Mounting VeraCrypt volumes"
 
-    for entry in ${veracrypt_volumes}; do
+    for entry in ${veracrypt_volumes:-}; do
         if ! parse_volume_entry "$entry"; then
             log_error "Invalid veracrypt_volumes entry: $entry; skipping"
             continue
@@ -147,14 +147,14 @@ start() {
                     if ! passphrase=$(plymouth ask-for-password \
                         --prompt="VeraCrypt passphrase ($volume_mount)"); then
                         log_error "Plymouth password request failed"
-                        failed=1
+                        failedPassphrasePrompt=1
                         break
                     fi
                 else
                     if ! read -r -s -p "VeraCrypt passphrase ($volume_mount): " \
                         passphrase </dev/tty; then
                         log_error "Could not read passphrase"
-                        failed=1
+                        failedPassphrasePrompt=1
                         break
                     fi
                     printf '\n' >/dev/tty
@@ -186,53 +186,56 @@ start() {
             passphrase_set=0
         done
 
-        if [ "$failed" -ne 0 ]; then
+        if [ "$failedPassphrasePrompt" -ne 0 ]; then
             break
         fi
 
         if [ "$mounted" -eq 0 ]; then
             log_error "All $max_attempts mount attempts failed for $volume_source"
-            failed=1
-            break
         fi
     done
 
     unset passphrase
-    eend "$failed"
 
-    if [ "$failed" -ne 0 ] &&
-        [ "${veracrypt_reboot_on_error:-no}" = "yes" ] &&
-        [ "${RC_RUNLEVEL:-}" = "boot" ]; then
-        log_error "Unlocking failed during boot; rebooting as configured"
-        reboot
-    fi
-
-    return "$failed"
+    eend 0
+    return 0
 }
 
 stop() {
-    local entry failed
+    local entry failed mountpoint
 
     failed=0
+
     log_begin "Closing VeraCrypt volumes"
 
-    for entry in ${veracrypt_volumes}; do
+    for mountpoint in ${veracrypt_after_mounts:-}; do
+        if mountpoint -q "$mountpoint"; then
+            log_info "Unmounting ${mountpoint}"
+
+            if ! umount "$mountpoint"; then
+                log_info "Normal unmount failed; trying lazy unmount for ${mountpoint}"
+
+                if ! umount -l "$mountpoint"; then
+                    log_error "Failed to unmount ${mountpoint}"
+                    failed=1
+                fi
+            fi
+        else
+            log_info "${mountpoint} is not mounted; skipping"
+        fi
+    done
+
+
+    for entry in ${veracrypt_volumes:-}; do
         if ! parse_volume_entry "$entry"; then
             log_error "Invalid veracrypt_volumes entry: $entry; skipping"
             continue
         fi
 
         if mountpoint -q "$volume_mount"; then
-            if [ "${RC_RUNLEVEL:-}" = "shutdown" ]; then
-                if ! veracrypt -t --dismount --force "$volume_mount"; then
-                    log_error "Failed to dismount $volume_mount"
-                    failed=1
-                fi
-            else
-                if ! veracrypt -t --dismount "$volume_mount"; then
-                    log_error "Failed to dismount $volume_mount"
-                    failed=1
-                fi
+            if ! veracrypt -t --dismount "$volume_mount"; then
+                log_error "Failed to dismount $volume_mount"
+                failed=1
             fi
         else
             log_info "$volume_mount is not mounted; skipping"
@@ -241,4 +244,24 @@ stop() {
 
     eend "$failed"
     return "$failed"
+}
+
+start_post() {
+    local mountpoint status
+
+    log_begin "Mounting volumes in fstab"
+
+    for mountpoint in ${veracrypt_after_mounts:-}; do
+        log_info "Mounting ${mountpoint}"
+
+        mount "${mountpoint}"
+        status=$?
+
+        if [ "$status" -ne 0 ]; then
+            log_error "Failed to mount ${mountpoint}"
+        fi
+    done
+
+    eend 0
+    return 0
 }
